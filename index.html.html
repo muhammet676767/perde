@@ -1,0 +1,2596 @@
+<!DOCTYPE html>
+<html lang="tr"><head><script data-bard-client-injected="true">
+  document.addEventListener('input', (event) => {
+    if (event.target && (event.target.isContentEditable || event.target.hasAttribute('contenteditable'))) {
+      const clonedDoc = document.cloneNode(true);
+      const injectedScripts = clonedDoc.querySelectorAll('[data-bard-client-injected="true"]');
+      injectedScripts.forEach(el => el.remove());
+      window.parent.postMessage({
+        type: 'inlineEdit',
+        html: '<!DOCTYPE html>\n' + clonedDoc.documentElement.outerHTML
+      }, '*');
+    }
+  });
+</script><script data-bard-client-injected="true">(function(){'use strict';window.addEventListener("message",a=>{a.data&&a.data.type==="SUPPLEMENTAL_DATA_UPDATE"&&window.dispatchEvent(new CustomEvent("supplementaldataupdate",{detail:a.data.data}))});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const SCROLL_KEYS = new Set([
+    'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+    ' ', 'Spacebar', 'PageUp', 'PageDown', 'Home', 'End',
+  ]);
+  const HORIZONTAL_KEYS = new Set(['ArrowLeft', 'ArrowRight']);
+
+  function isTextEntryTarget(target) {
+    if (!target) return false;
+    const tagName = target.tagName;
+    return tagName === 'INPUT' || tagName === 'TEXTAREA' ||
+        tagName === 'SELECT' || target.isContentEditable === true;
+  }
+
+  // An element absorbs the key only if it both overflows on the axis being
+  // scrolled and is configured to scroll on that axis. The cheap dimension
+  // test runs first because getComputedStyle forces a style recalc, and this
+  // runs on every keypress. Each axis is read from its own longhand: the
+  // 'overflow' shorthand serializes as two values when the axes differ, which
+  // is the common 'overflow-x: hidden; overflow-y: auto' pane.
+  function canScroll(node, horizontal) {
+    const overflows = horizontal ? node.scrollWidth > node.clientWidth
+                                 : node.scrollHeight > node.clientHeight;
+    if (!overflows) return false;
+    const style = window.getComputedStyle(node);
+    const overflow = horizontal ? style.overflowX : style.overflowY;
+    return overflow === 'auto' || overflow === 'scroll';
+  }
+
+  // Walks up from the event target so nested scrollers keep their behavior.
+  // <body> is included because pages that pin the root height make it the
+  // scroll container.
+  function hasScrollableAncestor(target, horizontal) {
+    let node = target;
+    while (node && node !== document.documentElement) {
+      if (canScroll(node, horizontal)) return true;
+      node = node.parentElement;
+    }
+    return false;
+  }
+
+  function rootCanScroll(horizontal) {
+    const scroller = document.scrollingElement || document.documentElement;
+    if (!scroller) return false;
+    // Tolerate a pixel of rounding so subpixel layouts do not look scrollable.
+    return horizontal ? scroller.scrollWidth > window.innerWidth + 1
+                      : scroller.scrollHeight > window.innerHeight + 1;
+  }
+
+  window.addEventListener('keydown', function(event) {
+    if (!SCROLL_KEYS.has(event.key)) return;
+    if (event.defaultPrevented) return;
+    // Alt and Meta turn arrows into browser history navigation, and Ctrl is
+    // reserved for shortcuts, so none of them are scroll intent.
+    if (event.altKey || event.metaKey || event.ctrlKey) return;
+
+    const target = event.target;
+    if (isTextEntryTarget(target)) return;
+
+    // Anything that can still absorb the scroll gets to keep it.
+    const horizontal = HORIZONTAL_KEYS.has(event.key);
+    if (rootCanScroll(horizontal)) return;
+    if (hasScrollableAncestor(target, horizontal)) return;
+
+    event.preventDefault();
+  }, {capture: true, passive: false});
+})();</script><script data-bard-client-injected="true">
+let realOriginalGetUserMedia = null;
+if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+  realOriginalGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+}
+
+(function() {
+  if (navigator.mediaDevices && navigator.mediaDevices.__proto__) {
+    try {
+      Object.defineProperty(navigator.mediaDevices.__proto__, 'getUserMedia', {
+        get: function() {
+          return undefined; // Or throw an error
+        },
+        configurable: false
+      });
+    } catch (error) {
+      console.error("Error defining prototype getter:", error);
+    }
+  }
+})();
+
+(function() {
+  const pendingMediaResolvers = {};
+  let nextMediaPromiseId = 0;
+
+  function requestMediaPermissions(constraints) {
+    const mediaPromiseId = nextMediaPromiseId++;
+    const promise = new Promise((resolve, reject) => {
+      pendingMediaResolvers[mediaPromiseId] = (granted) => {
+        delete pendingMediaResolvers[mediaPromiseId];
+        resolve(granted);
+      };
+    });
+
+    window.parent.postMessage({
+      type: 'requestMediaPermission',
+      constraints: constraints,
+      promiseId: mediaPromiseId,
+    }, '*');
+
+    return promise;
+  }
+
+  let originalGetUserMedia = realOriginalGetUserMedia;
+
+  function interceptGetUserMedia() {
+    if (navigator.mediaDevices) {
+      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+        value: function(constraints) {
+          return requestMediaPermissions(constraints).then((granted) => {
+            if (granted) {
+              if (originalGetUserMedia) {
+                return originalGetUserMedia(constraints);
+              } else {
+                throw new Error("Original getUserMedia not available.");
+              }
+            } else {
+              throw new DOMException('Permission denied', 'NotAllowedError');
+            }
+          });
+        },
+        writable: false,
+        configurable: false
+      });
+    }
+  }
+
+  interceptGetUserMedia();
+
+  const observer = new MutationObserver(function(mutationsList, observer) {
+    for (const mutation of mutationsList) {
+      if (mutation.type === 'reconfigured' && mutation.name === 'getUserMedia' && mutation.object === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'attributes' && mutation.attributeName === 'getUserMedia' && mutation.target === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'childList' && mutation.addedNodes) {
+        mutation.addedNodes.forEach(node => {
+          if (node === navigator.mediaDevices) {
+            interceptGetUserMedia();
+          }
+        });
+      }
+    }
+  });
+
+  function interceptSpeechRecognition() {
+    if (!window.SpeechRecognition && !window.webkitSpeechRecognition) {
+      return;
+    }
+
+    const OriginalSpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    const SpeechRecognitionWrapper = function(...args) {
+      const recognizer = new OriginalSpeechRecognition(...args);
+      const originalStart = recognizer.start.bind(recognizer);
+
+      recognizer.start = function() {
+        requestMediaPermissions({ audio: true }).then(granted => {
+          if (granted) {
+            originalStart();
+          } else {
+            const errorEvent = new SpeechRecognitionErrorEvent('error');
+            errorEvent.error = 'not-allowed'; // This is the standard error for permission denial.
+            recognizer.dispatchEvent(errorEvent);
+          }
+        });
+      };
+
+      return recognizer;
+    };
+
+    SpeechRecognitionWrapper.prototype = OriginalSpeechRecognition.prototype;
+    SpeechRecognitionWrapper.prototype.constructor = SpeechRecognitionWrapper;
+
+    if (window.SpeechRecognition) {
+      window.SpeechRecognition = SpeechRecognitionWrapper;
+    }
+    if (window.webkitSpeechRecognition) {
+      window.webkitSpeechRecognition = SpeechRecognitionWrapper;
+    }
+  }
+
+  interceptSpeechRecognition();
+
+  window.addEventListener('message', function(event) {
+    if (event.data) {
+      if (event.data.type === 'resolveMediaPermission') {
+        const { promiseId, granted } = event.data;
+        if (pendingMediaResolvers[promiseId]) {
+          pendingMediaResolvers[promiseId](granted);
+        }
+      }
+    }
+  });
+
+})();</script><script ws-interception-config="{&quot;parentOrigin&quot;:&quot;https://gemini.google.com&quot;,&quot;proxiedDomains&quot;:[]}" data-bard-client-injected="true">(function(){'use strict';var u=typeof Object.defineProperties=="function"?Object.defineProperty:function(b,d,e){if(b==Array.prototype||b==Object.prototype)return b;b[d]=e.value;return b};function v(b){b=["object"==typeof globalThis&&globalThis,b,"object"==typeof window&&window,"object"==typeof self&&self,"object"==typeof global&&global];for(var d=0;d<b.length;++d){var e=b[d];if(e&&e.Math==Math)return e}throw Error("Cannot find global object");}var w=v(this);
+function y(b,d){if(d)a:{var e=w;b=b.split(".");for(var h=0;h<b.length-1;h++){var k=b[h];if(!(k in e))break a;e=e[k]}b=b[b.length-1];h=e[b];d=d(h);d!=h&&d!=null&&u(e,b,{configurable:!0,writable:!0,value:d})}}function z(b){function d(h){return b.next(h)}function e(h){return b.throw(h)}return new Promise(function(h,k){function m(n){n.done?h(n.value):Promise.resolve(n.value).then(d,e).then(m,k)}m(b.next())})}y("globalThis",function(b){return b||w});/*
+
+ Copyright The Closure Library Authors.
+ SPDX-License-Identifier: Apache-2.0
+*/
+function A(b,d){function e(){}e.prototype=d.prototype;b.i=d.prototype;b.prototype=new e;b.prototype.constructor=b;b.h=function(h,k,m){for(var n=Array(arguments.length-2),p=2;p<arguments.length;p++)n[p-2]=arguments[p];return d.prototype[k].apply(h,n)}};function B(b,d,e="*"){function h(a){if(typeof a==="string")return F.encode(a).buffer;if(a instanceof ArrayBuffer)return a.slice(0);if(ArrayBuffer.isView(a))return a.buffer.slice(a.byteOffset,a.byteOffset+a.byteLength);throw Error("Invalid data type");}function k(a){a=h(a);var f={type:"send",data:new Uint8Array(a)},g;(g=r)==null||g.postMessage(f,[a])}function m(){if(!r)throw Error("Data port not captured yet.");r.onmessage=a=>{if(a.data.type==="message"){a=new MessageEvent("message",{data:G.decode(a.data.data)});
+let f;(f=c.onmessage)==null||f.call(c,a);c.dispatchEvent(a)}}}function n(){if(!t)throw Error("Control port not captured yet.");t.onmessage=a=>{switch(a.data.type){case "open":l=1;var f=new Event("open"),g;(g=c.onopen)==null||g.call(c,f);c.dispatchEvent(f);q.forEach(H=>{k(H)});q=[];break;case "close":g=a.data;l=3;g=new CloseEvent("close",{code:g.code,reason:g.reason,wasClean:g.wasClean});(f=c.onclose)==null||f.call(c,g);c.dispatchEvent(g);break;case "error":l=3;f=new Event("error");let x;(x=c.onerror)==
+null||x.call(c,f);c.dispatchEvent(f)}}}function p(a){return z(function*(){var f=new MessageChannel;t=f.port1;var g=new MessageChannel;r=g.port1;n();m();window.parent.postMessage({type:"websocket_open",portOrdering:["control","data"],url:b,protocols:a||[],connectionId:I},e,[f.port2,g.port2])}())}var c=Reflect.construct(EventTarget,[],new.target);c.CONNECTING=0;c.OPEN=1;c.CLOSING=2;c.CLOSED=3;c.url=b;c.binaryType="arraybuffer";c.protocol="";c.extensions="";var l=0,t=null,r=null,q=[],F=new TextEncoder,
+G=new TextDecoder;c.onopen=null;c.onmessage=null;c.onclose=null;c.onerror=null;Object.defineProperty(c,"readyState",{get:()=>l,enumerable:!0,configurable:!0});Object.defineProperty(c,"bufferedAmount",{get:()=>{var a=0;q.forEach(f=>{a+=typeof f==="string"?f.length:f.byteLength});return a},enumerable:!0,configurable:!0});var I=function(){var a;return((a=globalThis.crypto)==null?0:a.randomUUID)?globalThis.crypto.randomUUID():"xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g,f=>{var g=Math.random()*
+16|0;return(f==="x"?g:g&3|8).toString(16)})}();c.send=a=>{if(l===1)a instanceof Blob?a.arrayBuffer().then(f=>{k(f)}):k(a);else if(l===0)if(typeof a==="string")q.push(a);else if(a instanceof ArrayBuffer||ArrayBuffer.isView(a))q.push(h(a));else throw Error("Sending Blob is not supported before the connection is open.");else console.debug("WebSocket send called in CLOSING or CLOSED state; ignored.")};c.close=(a=1E3,f="")=>{if(l!==2&&l!==3){l=2;a={type:"close",code:a,reason:f,wasClean:a===1E3};var g;
+(g=t)==null||g.postMessage(a)}};Promise.resolve().then(()=>p(d));return c}A(B,EventTarget);var C=document.currentScript,D=C==null?void 0:C.getAttribute("ws-interception-config");if(!D)throw Error("WebSocket Interceptor: Missing ws-interception-config attribute in the script tag.");var E=JSON.parse(D);if(!E.parentOrigin||typeof E.parentOrigin!=="string")throw Error("WebSocket Interceptor: Invalid parentOrigin in ws-interception-config");
+(function(b){var d=Object.getOwnPropertyDescriptor(window,"WebSocket");if(!d||d.writable||d.configurable)d=Object.assign(function(e,h){try{let k=(new URL(e)).hostname;if(b.proxiedDomains.some(m=>k===m||k.endsWith(`.${m}`)))return new B(e,h,b.parentOrigin)}catch(k){throw window.parent.postMessage({type:"websocket_blocked",url:e,reason:"blocked_invalid_url"},b.parentOrigin),new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");}window.parent.postMessage({type:"websocket_blocked",
+url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");},{CONNECTING:0,OPEN:1,CLOSING:2,CLOSED:3}),Object.defineProperty(window,"WebSocket",{value:d,writable:!1,configurable:!1})})({proxiedDomains:E.proxiedDomains||[],parentOrigin:E.parentOrigin});}).call(this);
+</script><script data-bard-client-injected="true">((function(modelInformation) {
+  const originalFetch = window.fetch;
+  // TODO: b/421908508 - Move these out of the script and match all generative AI model calls.
+  let googleLlmBaseApiUrls = [
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':streamGenerateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageEditModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageTransformModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.ttsModelName + ':generateContent',
+  ];
+  modelInformation.deprecatedTextModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+    );
+  });
+  modelInformation.deprecatedImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predict',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predictLongRunning',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedGenerateImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedImageTransformModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+
+  const pendingFetchResolvers = {};
+  let nextPromiseId = 0;
+
+  function handleStringInput(input, optionsArgument) {
+    const actualUrl = input;
+    const fetchCallArgs = [actualUrl, optionsArgument];
+    const effectiveOptions = optionsArgument || {};
+    const bodyForApiKeyCheck = effectiveOptions.body;
+    const bodyForPostMessage = effectiveOptions.body;
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  function handleRequestInput(input, optionsArgument) {
+    const actualUrl = input.url;
+    const fetchCallArgs = [input, optionsArgument];
+    const effectiveOptions = { method: input.method, headers: new Headers(input.headers) };
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (optionsArgument) {
+      if (optionsArgument.method) effectiveOptions.method = optionsArgument.method;
+      if (optionsArgument.headers) effectiveOptions.headers = new Headers(optionsArgument.headers);
+      if ('body' in optionsArgument) {
+        bodyForApiKeyCheck = optionsArgument.body;
+        bodyForPostMessage = optionsArgument.body;
+      } else {
+        bodyForApiKeyCheck = undefined;
+        bodyForPostMessage = input.body;
+      }
+    } else {
+      bodyForApiKeyCheck = undefined;
+      bodyForPostMessage = input.body;
+    }
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  window.fetch = function(input, optionsArgument) {
+    let actualUrl;
+    let fetchCallArgs;
+    let effectiveOptions = {};
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (typeof input === 'string') {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleStringInput(input, optionsArgument));
+    } else if (input instanceof Request) {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleRequestInput(input, optionsArgument));
+    } else {
+      return originalFetch.apply(window, [input, optionsArgument]);
+    }
+
+    effectiveOptions.method = effectiveOptions.method || 'GET';
+    if (!effectiveOptions.headers) {
+      effectiveOptions.headers = new Headers();
+    }
+
+
+    if (typeof actualUrl === 'string' && googleLlmBaseApiUrls.some((url) => actualUrl.startsWith(url))) {
+      let apiKeyIsNull = true;
+
+      const regex = new RegExp("models/([^:]+)");
+      const modelNameMatch = actualUrl.match(regex);
+      const modelName = modelNameMatch ? modelNameMatch[1] : 'unspecified';
+
+
+      try {
+        const urlObject = new URL(actualUrl);  // Use URL object for robust parsing
+        const apiKeyParam = urlObject.searchParams.get('key');
+        if (apiKeyParam) {
+          apiKeyIsNull = false;
+        }
+      } catch (e) {
+        // Continue checks even if URL parsing fails
+      }
+
+      if (apiKeyIsNull && effectiveOptions.headers) {
+        const h = new Headers(effectiveOptions.headers);
+        const apiKeyHeaderValue = h.get('X-API-Key') || h.get('x-api-key');
+        if (apiKeyHeaderValue) {
+          apiKeyIsNull = false;
+          return originalFetch.apply(window, fetchCallArgs);
+        }
+      }
+
+      if (apiKeyIsNull && effectiveOptions.method && ['POST', 'PUT', 'PATCH'].includes(effectiveOptions.method.toUpperCase()) && typeof bodyForApiKeyCheck === 'string') {
+        try {
+          const bodyData = JSON.parse(bodyForApiKeyCheck);
+          if (bodyData && bodyData.apiKey) {
+            apiKeyIsNull = false;
+            return originalFetch.apply(window, fetchCallArgs);
+          }
+        } catch (e) {
+          // Ignore JSON parsing errors
+        }
+      }
+
+      if(apiKeyIsNull) {
+        const promiseId = nextPromiseId++;
+        const promise = new Promise((resolve) => {
+          pendingFetchResolvers[promiseId] = (resolvedResponse) => {
+            delete pendingFetchResolvers[promiseId];
+            resolve(resolvedResponse);
+          };
+        });
+
+        let serializedBodyForPostMessage;
+        if (typeof bodyForPostMessage === 'string' || bodyForPostMessage == null) {
+            serializedBodyForPostMessage = bodyForPostMessage;
+        } else if (bodyForPostMessage instanceof ReadableStream) {
+            serializedBodyForPostMessage = null;
+        } else {
+            try {
+                serializedBodyForPostMessage = JSON.stringify(bodyForPostMessage);
+            } catch (e) {
+                serializedBodyForPostMessage = null;
+            }
+        }
+
+        const messageOptions = {
+            method: effectiveOptions.method,
+            headers: Object.fromEntries(new Headers(effectiveOptions.headers).entries()),
+            body: serializedBodyForPostMessage
+        };
+
+        window.parent.postMessage({
+          type: 'requestFetch',
+          url: actualUrl,
+          modelName: modelName,
+          options: messageOptions,
+          promiseId: promiseId,
+        }, '*');
+
+        return promise;
+      }
+      return originalFetch.apply(window, fetchCallArgs);
+    }
+    return originalFetch.apply(window, fetchCallArgs);
+  };
+
+  window.addEventListener('message', function(event) {
+    if (event.data && event.data.type === 'resolveFetch') {
+      const { promiseId, response } = event.data;
+      if (pendingFetchResolvers[promiseId]) {
+        try {
+          const reconstructedResponse = new Response(response.body, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: new Headers(response.headers),
+          });
+          pendingFetchResolvers[promiseId](reconstructedResponse);
+        } catch (error) {
+          pendingFetchResolvers[promiseId](new Response(null, { status: 500, statusText: "Interceptor Response Reconstruction Error" }));
+        }
+      }
+    }
+  });
+
+}))({"textModelName":"gemini-3.5-flash-lite","imageModelName":"imagen-4.0-generate-001","imageEditModelName":"gemini-3.1-flash-image","imageTransformModelName":"gemini-3-pro-image","videoModelName":"veo-2.0-generate-001","ttsModelName":"gemini-2.5-flash-preview-tts","deprecatedTextModelNames":["gemini-2.0-flash","gemini-2.5-flash","gemini-2.5-flash-preview-04-17","gemini-2.5-flash-preview-05-20","gemini-2.5-flash-preview-09-2025","gemini-3-flash-preview","gemini-3.8-flash"],"deprecatedImageModelNames":["imagen-3.0-generate-001","imagen-3.0-generate-002"],"deprecatedGenerateImageModelNames":["gemini-2.5-flash-image-preview","gemini-2.5-flash-image","gemini-3.1-flash-image-preview"],"deprecatedImageTransformModelNames":["gemini-3-pro-image-preview-11-2025"]})</script><script data-bard-client-injected="true">(function() {
+  const OVERLAY_SELECTOR =
+    'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"]';
+
+  function isVisibleOverlay(element) {
+    if (element.closest('[hidden], [aria-hidden="true"], [inert]')) {
+      return false;
+    }
+    if (window.getComputedStyle(element).visibility === 'hidden') {
+      return false;
+    }
+    for (let cur = element; cur; cur = cur.parentElement) {
+      if (window.getComputedStyle(cur).display === 'none') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function hasOpenOverlay() {
+    const candidates = document.querySelectorAll(OVERLAY_SELECTOR);
+    for (let i = 0; i < candidates.length; i++) {
+      if (isVisibleOverlay(candidates[i])) {
+        return true;
+      }
+    }
+    try {
+      if (document.querySelector('[popover]:popover-open')) {
+        return true;
+      }
+    } catch (e) {
+      // Ignore engines that do not support :popover-open.
+    }
+    return false;
+  }
+
+  function isNonEmptySearchInput(target) {
+    return (
+      Boolean(target) &&
+      target.tagName === 'INPUT' &&
+      typeof target.type === 'string' &&
+      target.type.toLowerCase() === 'search' &&
+      typeof target.value === 'string' &&
+      target.value.length > 0
+    );
+  }
+
+  function shouldIgnoreEscape(event) {
+    return (
+      event.key !== 'Escape' ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      event.isComposing ||
+      event.repeat ||
+      event.keyCode === 229 ||
+      isNonEmptySearchInput(event.target)
+    );
+  }
+
+  let shouldIgnoreCaptureState = false;
+
+  window.addEventListener(
+    'keydown',
+    function(event) {
+      if (event.key === 'Escape') {
+        shouldIgnoreCaptureState =
+          hasOpenOverlay() || isNonEmptySearchInput(event.target);
+      }
+    },
+    {capture: true},
+  );
+
+  window.addEventListener('keydown', function(event) {
+    if (
+      shouldIgnoreEscape(event) ||
+      event.defaultPrevented ||
+      shouldIgnoreCaptureState
+    ) {
+      return;
+    }
+    const wasBlockedOnCapture = shouldIgnoreCaptureState;
+    queueMicrotask(function() {
+      if (event.defaultPrevented || wasBlockedOnCapture) {
+        return;
+      }
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({'type': 'escapeKey'}, '*');
+      }
+    });
+  });
+})();</script><script data-bard-client-injected="true">(function() {
+  function normalizeSlug(str) {
+    try {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^p{L}p{N}s_-]/gu, '')
+        .replace(/s+/g, '-');
+    } catch (e) {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9s_-]/g, '')
+        .replace(/s+/g, '-');
+    }
+  }
+
+  function findTargetElement(hash) {
+    if (!hash || hash === '#') {
+      return null;
+    }
+    const rawId = hash.startsWith('#') ? hash.slice(1) : hash;
+    let decodedId = rawId;
+    try {
+      decodedId = decodeURIComponent(rawId);
+    } catch (e) {
+      // Ignore URI malformed errors.
+    }
+
+    // 1. Direct ID match (raw and decoded).
+    let target = document.getElementById(rawId) || document.getElementById(decodedId);
+    if (target) {
+      return target;
+    }
+
+    // 2. Name attribute match (<a name="...">).
+    try {
+      if (typeof CSS !== 'undefined' && CSS.escape) {
+        target =
+          document.querySelector('[name="' + CSS.escape(rawId) + '"]') ||
+          document.querySelector('[name="' + CSS.escape(decodedId) + '"]');
+      } else {
+        const namedElements = document.getElementsByName(rawId);
+        if (namedElements && namedElements.length > 0) {
+          return namedElements[0];
+        }
+      }
+    } catch (e) {
+      // Ignore querySelector syntax errors.
+    }
+    if (target) {
+      return target;
+    }
+
+    // 3. Match heading text by slug (for Markdown TOCs where headings lack explicit IDs).
+    const targetSlug = normalizeSlug(decodedId);
+    if (targetSlug) {
+      for (const heading of document.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
+        if (normalizeSlug(heading.textContent || '') === targetSlug) {
+          return heading;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  document.addEventListener('click', function(event) {
+    const target = event.target;
+    const anchor = target && typeof target.closest === 'function' ? target.closest('a') : null;
+    if (!anchor) {
+      return;
+    }
+
+    const href = anchor.getAttribute('href');
+    if (
+      !href ||
+      href.trim().toLowerCase().startsWith('javascript:') ||
+      anchor.hasAttribute('download')
+    ) {
+      return;
+    }
+
+    // Check if the link is an in-page hash / anchor link.
+    if (href.startsWith('#')) {
+      event.preventDefault();
+      const targetElement = findTargetElement(href);
+      if (targetElement) {
+        targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+      }
+      return;
+    }
+
+    // Check if the URL has the same origin/pathname but with a hash.
+    try {
+      const url = new URL(anchor.href, window.location.href);
+      if (
+        url.hash &&
+        url.origin === window.location.origin &&
+        url.pathname === window.location.pathname
+      ) {
+        event.preventDefault();
+        const targetElement = findTargetElement(url.hash);
+        if (targetElement) {
+          targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+        }
+        return;
+      }
+    } catch (e) {
+      // Fall through if URL parsing fails.
+    }
+
+    // For all external or full navigation links, prevent iframe-level navigation
+    // (which breaks in AGSA WebView or sandboxed iframes) and ensure they open
+    // safely in a new tab/window.
+    if (anchor.target !== '_blank') {
+      event.preventDefault();
+      window.open(anchor.href, '_blank', 'noopener,noreferrer');
+    }
+  }, {capture: true});
+})();</script><script data-bard-client-injected="true">(function(){'use strict';function a(){window.parent.postMessage({type:"interaction"},"*")}window.addEventListener("click",a,{capture:!0,passive:!0});window.addEventListener("touchstart",a,{capture:!0,passive:!0});window.addEventListener("keydown",a,{capture:!0,passive:!0});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const originalConsoleLog = console.log;
+  const originalConsoleError = console.error;
+
+    /**
+   * Normalizes an error event or a promise rejection reason into a structured error object.
+   * @param {*} errorEventOrReason The error object or reason.
+   * @return {object} Structured error data { message, name, stack }.
+   */
+  function getErrorObject(errorEventOrReason) {
+    if (errorEventOrReason instanceof Error) {
+      return {
+        message: errorEventOrReason.message,
+        name: errorEventOrReason.name,
+        stack: errorEventOrReason.stack,
+      };
+    }
+    // Fallback for non-Error objects.
+    try {
+      return {
+        message: JSON.stringify(errorEventOrReason),
+        name: 'UnknownErrorType',
+        stack: null,
+      };
+    } catch (e) {
+      return {
+        message: String(errorEventOrReason),
+        name: 'UnknownErrorTypeNonStringifiable',
+        stack: null,
+      };
+    }
+  }
+
+  /**
+   * Converts an array of arguments (from log/error) into a single string.
+   * Handles Error objects specially to include their message and stack.
+   * @param {Array<*>} args - Arguments passed to console methods.
+   * @return {string} A string representation of the arguments.
+   */
+  function stringifyArgs(args) {
+    return args
+      .map((arg) => {
+        if (arg instanceof Error) {
+          const {message, stack} = arg;
+          return `Error: ${message}${stack ? ('\nStack: ' + stack) : ''}`;
+        }
+        if (typeof arg === 'object' && arg !== null) {
+          try {
+            return JSON.stringify(arg);
+          } catch (error) {
+            return '[Circular Object]';
+          }
+        } else {
+          return String(arg);
+        }
+      })
+      .join(' ');
+  }
+
+  console.log = function(...args) {
+    const logString = stringifyArgs(args);
+    window.parent.postMessage({ type: 'log', message: logString }, '*');
+    originalConsoleLog.apply(console, args);
+  };
+
+  console.error = function(...args) {
+    let errorData;
+    if (args.length > 0 && args[0] instanceof Error) {
+      const err = args[0];
+      // If the first arg is an Error, capture its details.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        ...getErrorObject(err),
+        rawArgsString: stringifyArgs(args.slice(1)),
+        timestamp: new Date().toISOString(),
+      };
+    } else {
+      // If not an Error object, treat all args as a general error message.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        message: stringifyArgs(args),
+        name: 'ConsoleLoggedError',
+        stack: null,
+        timestamp: new Date().toISOString(),
+      };
+    }
+    window.parent.postMessage(errorData, '*');
+    originalConsoleError.apply(console, args);
+  };
+
+  // Listen for global unhandled synchronous errors.
+  window.addEventListener('error', function(event) {
+    const errorDetails = event.error ? getErrorObject(event.error) : {
+      message: event.message,
+      name: 'GlobalError',
+      stack: null,
+      filename: event.filename,
+      lineno: event.lineno,
+      colno: event.colno,
+    };
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'global',
+      ...errorDetails,
+      message: errorDetails.message || event.message,
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+  // Listen for unhandled promise rejections (asynchronous errors).
+  window.addEventListener('unhandledrejection', function(event) {
+    const errorDetails = getErrorObject(event.reason);
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'unhandledrejection',
+      ...errorDetails,
+      message: errorDetails.message || 'Unhandled Promise Rejection',
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+})();</script>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="theme-color" content="#0b1120">
+    <title>Perde Stüdyosu — Tüm Telefonlar Uyumlu</title>
+    <style>
+        /* === SAF CSS - SIFIR HARİCİ BAĞIMLILIK, ÇEVRİMDIŞI TAM UYUMLU === */
+        :root {
+            --bg-main: #0b1120;
+            --bg-panel: #121a2d;
+            --bg-card: #1a253d;
+            --bg-input: #0e1626;
+            --border: #283655;
+            --border-light: #3b4f78;
+            --text-main: #f1f5f9;
+            --text-muted: #94a3b8;
+            --accent: #38bdf8;
+            --accent-hover: #0ea5e9;
+            --accent-soft: rgba(56, 189, 248, 0.15);
+            --emerald: #10b981;
+            --emerald-hover: #059669;
+            --amber: #f59e0b;
+            --indigo: #818cf8;
+            --danger: #f43f5e;
+            --radius-sm: 10px;
+            --radius-md: 14px;
+            --radius-lg: 18px;
+            --safe-top: env(safe-area-inset-top, 0px);
+            --safe-bottom: env(safe-area-inset-bottom, 0px);
+            --safe-left: env(safe-area-inset-left, 0px);
+            --safe-right: env(safe-area-inset-right, 0px);
+        }
+
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            -webkit-tap-highlight-color: transparent;
+            font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+        }
+
+        html, body {
+            background-color: var(--bg-main);
+            color: var(--text-main);
+            height: 100dvh;
+            width: 100%;
+            overflow: hidden;
+            overscroll-behavior: none;
+            -webkit-user-select: none;
+            user-select: none;
+        }
+
+        body {
+            display: flex;
+            flex-direction: column;
+            padding-left: var(--safe-left);
+            padding-right: var(--safe-right);
+        }
+
+        /* === ÜST BAŞLIK ÇUBUĞU === */
+        header {
+            background: rgba(18, 26, 45, 0.96);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            border-bottom: 1px solid var(--border);
+            padding: calc(8px + var(--safe-top)) 12px 8px 12px;
+            flex-shrink: 0;
+            z-index: 40;
+        }
+
+        .header-inner {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            max-width: 1600px;
+            margin: 0 auto;
+        }
+
+        .brand {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            min-width: 0;
+        }
+
+        .brand-icon {
+            width: 34px;
+            height: 34px;
+            border-radius: 10px;
+            background: linear-gradient(135deg, #38bdf8, #6366f1);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+            box-shadow: 0 4px 12px rgba(56, 189, 248, 0.25);
+        }
+
+        .brand-text h1 {
+            font-size: 14px;
+            font-weight: 700;
+            line-height: 1.15;
+            white-space: nowrap;
+        }
+
+        .brand-text p {
+            font-size: 10px;
+            color: var(--text-muted);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .header-actions {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            flex-shrink: 0;
+        }
+
+        /* === BUTON STİLLERİ === */
+        .btn {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 5px;
+            padding: 8px 11px;
+            border-radius: var(--radius-sm);
+            font-size: 12px;
+            font-weight: 600;
+            border: 1px solid var(--border);
+            background: var(--bg-card);
+            color: var(--text-main);
+            cursor: pointer;
+            transition: transform 0.1s ease, background-color 0.15s ease, border-color 0.15s ease;
+            white-space: nowrap;
+            min-height: 36px;
+        }
+
+        .btn:active {
+            transform: scale(0.95);
+        }
+
+        .btn-primary {
+            background: var(--accent);
+            color: #082f49;
+            border-color: var(--accent);
+        }
+
+        .btn-emerald {
+            background: var(--emerald);
+            color: #022c22;
+            border-color: var(--emerald);
+        }
+
+        .btn-sm {
+            padding: 6px 10px;
+            font-size: 11px;
+            min-height: 32px;
+            border-radius: 8px;
+        }
+
+        .btn.active-toggle {
+            background: var(--accent-soft);
+            border-color: var(--accent);
+            color: #7dd3fc;
+        }
+
+        .btn-icon-text span.hide-xs {
+            display: none;
+        }
+        @media (min-width: 520px) {
+            .btn-icon-text span.hide-xs {
+                display: inline;
+            }
+        }
+
+        svg.icon {
+            width: 15px;
+            height: 15px;
+            stroke: currentColor;
+            stroke-width: 2;
+            fill: none;
+            stroke-linecap: round;
+            stroke-linejoin: round;
+            flex-shrink: 0;
+        }
+
+        /* === ANA ÇALIŞMA ALANI (MOBİL ÖNCELİKLİ) === */
+        .app-shell {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            min-height: 0;
+            overflow: hidden;
+            max-width: 1600px;
+            width: 100%;
+            margin: 0 auto;
+        }
+
+        /* Tuval Bölümü */
+        .canvas-stage {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            min-height: 0;
+            padding: 8px 10px;
+            gap: 6px;
+        }
+
+        .canvas-toolbar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 6px;
+            font-size: 11px;
+            color: var(--text-muted);
+            flex-shrink: 0;
+            flex-wrap: wrap;
+        }
+
+        .toolbar-group {
+            display: flex;
+            align-items: center;
+            gap: 5px;
+            flex-wrap: wrap;
+        }
+
+        .mode-pill {
+            background: var(--accent-soft);
+            color: #7dd3fc;
+            border: 1px solid rgba(56, 189, 248, 0.3);
+            padding: 4px 8px;
+            border-radius: 99px;
+            font-size: 10.5px;
+            font-weight: 600;
+            white-space: nowrap;
+        }
+
+        .canvas-wrapper {
+            position: relative;
+            flex: 1;
+            width: 100%;
+            min-height: 200px;
+            border-radius: var(--radius-md);
+            overflow: hidden;
+            background-color: #070b14;
+            background-image:
+                linear-gradient(45deg, #121a2d 25%, transparent 25%),
+                linear-gradient(-45deg, #121a2d 25%, transparent 25%),
+                linear-gradient(45deg, transparent 75%, #121a2d 75%),
+                linear-gradient(-45deg, transparent 75%, #121a2d 75%);
+            background-size: 20px 20px;
+            background-position: 0 0, 0 10px, 10px -10px, -10px 0;
+            border: 1px solid var(--border);
+            touch-action: none;
+        }
+
+        #studioCanvas {
+            width: 100%;
+            height: 100%;
+            display: block;
+            touch-action: none;
+            cursor: crosshair;
+        }
+
+        /* === ALT KONTROL ÇEKMECESİ (MOBİL) & SAĞ PANEL (MASAÜSTÜ) === */
+        .control-drawer {
+            background: var(--bg-panel);
+            border-top: 1px solid var(--border);
+            display: flex;
+            flex-direction: column;
+            flex-shrink: 0;
+            max-height: 46dvh;
+            padding-bottom: var(--safe-bottom);
+        }
+
+        /* Alt Sekme Çubuğu (Mobil) */
+        .drawer-tabs {
+            display: grid;
+            grid-template-columns: repeat(4, 1fr);
+            border-bottom: 1px solid var(--border);
+            background: #0e1626;
+            flex-shrink: 0;
+        }
+
+        .drawer-tab {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 3px;
+            padding: 8px 4px;
+            border: none;
+            background: transparent;
+            color: var(--text-muted);
+            font-size: 10.5px;
+            font-weight: 600;
+            cursor: pointer;
+            position: relative;
+            min-height: 48px;
+        }
+
+        .drawer-tab.active {
+            color: var(--accent);
+        }
+
+        .drawer-tab.active::after {
+            content: "";
+            position: absolute;
+            bottom: 0;
+            left: 16%;
+            right: 16%;
+            height: 2.5px;
+            border-radius: 99px;
+            background: var(--accent);
+        }
+
+        .drawer-content {
+            overflow-y: auto;
+            -webkit-overflow-scrolling: touch;
+            padding: 12px;
+            flex: 1;
+            overscroll-behavior: contain;
+        }
+
+        .tab-pane {
+            display: none;
+            flex-direction: column;
+            gap: 10px;
+        }
+
+        .tab-pane.active {
+            display: flex;
+        }
+
+        /* Masaüstü / Geniş Tablet Düzeni (Yan Yana) */
+        @media (min-width: 960px) {
+            .app-shell {
+                flex-direction: row;
+            }
+            .canvas-stage {
+                padding: 14px;
+                gap: 10px;
+            }
+            .control-drawer {
+                width: 390px;
+                max-height: none;
+                height: 100%;
+                border-top: none;
+                border-left: 1px solid var(--border);
+            }
+            .drawer-tabs {
+                grid-template-columns: repeat(4, 1fr);
+            }
+        }
+
+        /* === KART, GRID VE FORM ELEMANLARI === */
+        .control-box {
+            background: var(--bg-card);
+            border: 1px solid var(--border);
+            border-radius: var(--radius-sm);
+            padding: 10px 12px;
+        }
+
+        .grid-2 {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 8px;
+        }
+
+        .grid-3 {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 6px;
+        }
+
+        .grid-4 {
+            display: grid;
+            grid-template-columns: repeat(4, 1fr);
+            gap: 6px;
+        }
+
+        .file-label {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+            padding: 10px 10px;
+            border-radius: var(--radius-sm);
+            font-size: 12px;
+            font-weight: 600;
+            cursor: pointer;
+            border: 1.5px dashed var(--border-light);
+            background: var(--bg-card);
+            color: var(--text-main);
+            text-align: center;
+            min-height: 44px;
+        }
+
+        .file-label:active {
+            background: var(--accent-soft);
+            border-color: var(--accent);
+        }
+
+        .file-label input[type="file"] {
+            display: none;
+        }
+
+        /* Katman Sekmeleri */
+        .layer-tabs {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 5px;
+            background: var(--bg-input);
+            padding: 4px;
+            border-radius: var(--radius-sm);
+            border: 1px solid var(--border);
+        }
+
+        .layer-tab {
+            padding: 9px 4px;
+            border-radius: 7px;
+            border: 1px solid transparent;
+            background: transparent;
+            color: var(--text-muted);
+            font-size: 12px;
+            font-weight: 600;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 5px;
+            min-height: 38px;
+        }
+
+        .layer-tab.active {
+            background: var(--bg-card);
+            color: var(--text-main);
+            border-color: var(--border-light);
+        }
+
+        .dot {
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            background: #475569;
+        }
+        .dot.on {
+            background: var(--emerald);
+            box-shadow: 0 0 6px var(--emerald);
+        }
+
+        /* Toggle Switch */
+        .switch-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            font-size: 12.5px;
+            font-weight: 600;
+            cursor: pointer;
+        }
+
+        .switch {
+            position: relative;
+            display: inline-block;
+            width: 44px;
+            height: 24px;
+            flex-shrink: 0;
+        }
+        .switch input {
+            opacity: 0;
+            width: 0;
+            height: 0;
+        }
+        .slider-toggle {
+            position: absolute;
+            inset: 0;
+            background-color: #334155;
+            transition: 0.2s;
+            border-radius: 99px;
+        }
+        .slider-toggle:before {
+            position: absolute;
+            content: "";
+            height: 18px;
+            width: 18px;
+            left: 3px;
+            bottom: 3px;
+            background-color: #fff;
+            transition: 0.2s;
+            border-radius: 50%;
+        }
+        input:checked + .slider-toggle {
+            background-color: var(--accent);
+        }
+        input:checked + .slider-toggle:before {
+            transform: translateX(20px);
+        }
+
+        /* Slider Kontrolleri */
+        .slider-group {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+
+        .slider-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            font-size: 11.5px;
+            color: var(--text-muted);
+        }
+
+        .slider-val {
+            color: var(--text-main);
+            font-weight: 700;
+            font-variant-numeric: tabular-nums;
+        }
+
+        input[type="range"] {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 100%;
+            height: 6px;
+            background: #2c3c5e;
+            border-radius: 99px;
+            outline: none;
+            cursor: pointer;
+        }
+        input[type="range"]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 24px;
+            height: 24px;
+            border-radius: 50%;
+            background: var(--accent);
+            border: 3px solid var(--bg-main);
+            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+        }
+        input[type="range"]::-moz-range-thumb {
+            width: 24px;
+            height: 24px;
+            border-radius: 50%;
+            background: var(--accent);
+            border: 3px solid var(--bg-main);
+            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+        }
+
+        /* Hazır Kumaş Kartelaları */
+        .swatch-btn {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 4px;
+            padding: 6px;
+            border-radius: 9px;
+            border: 1.5px solid var(--border);
+            background: var(--bg-input);
+            color: var(--text-main);
+            font-size: 10px;
+            font-weight: 600;
+            cursor: pointer;
+        }
+        .swatch-btn:active {
+            transform: scale(0.95);
+            border-color: var(--accent);
+        }
+        .swatch-color {
+            width: 100%;
+            height: 26px;
+            border-radius: 6px;
+            border: 1px solid rgba(255,255,255,0.15);
+        }
+
+        /* Pile Sıklığı Butonları */
+        .preset-btn {
+            padding: 9px 4px;
+            font-size: 11px;
+            font-weight: 600;
+            border-radius: 8px;
+            border: 1px solid var(--border);
+            background: var(--bg-input);
+            color: var(--text-muted);
+            cursor: pointer;
+            min-height: 36px;
+        }
+        .preset-btn.active {
+            background: var(--accent);
+            color: #082f49;
+            border-color: var(--accent);
+        }
+
+        .sub-note {
+            font-size: 10.5px;
+            color: var(--text-muted);
+            line-height: 1.35;
+            margin-top: 5px;
+        }
+
+        /* Toast Bildirimi */
+        .toast {
+            position: fixed;
+            top: calc(64px + var(--safe-top));
+            left: 50%;
+            transform: translateX(-50%) translateY(-12px);
+            background: #1e293b;
+            border: 1px solid var(--accent);
+            color: #f8fafc;
+            padding: 9px 15px;
+            border-radius: 99px;
+            font-size: 12px;
+            font-weight: 600;
+            box-shadow: 0 10px 25px rgba(0,0,0,0.45);
+            z-index: 100;
+            opacity: 0;
+            pointer-events: none;
+            transition: opacity 0.2s ease, transform 0.2s ease;
+            white-space: nowrap;
+            max-width: 92vw;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .toast.show {
+            opacity: 1;
+            transform: translateX(-50%) translateY(0);
+        }
+    </style>
+</head>
+<body>
+
+    <!-- Üst Başlık -->
+    <header>
+        <div class="header-inner">
+            <div class="brand">
+                <div class="brand-icon" aria-hidden="true">
+                    <svg class="icon" viewBox="0 0 24 24" style="width:19px;height:19px;stroke:#fff;">
+                        <path d="M4 3h16v2H4zM6 5v16M18 5v16M10 5c0 4 2 6 2 16M14 5c0 4-2 6-2 16"></path>
+                    </svg>
+                </div>
+                <div class="brand-text">
+                    <h1>Perde Stüdyosu</h1>
+                    <p>4 Noktalı Perspektif • Çevrimdışı</p>
+                </div>
+            </div>
+
+            <div class="header-actions">
+                <button id="shareExportBtn" class="btn btn-primary btn-icon-text" title="Paylaş veya Galeriye Kaydet">
+                    <svg class="icon" viewBox="0 0 24 24"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"></path><polyline points="16 6 12 2 8 6"></polyline><line x1="12" y1="2" x2="12" y2="15"></line></svg>
+                    <span>Paylaş / Kaydet</span>
+                </button>
+                <button id="downloadHtmlBtn" class="btn btn-emerald btn-icon-text" title="Programı tek dosya olarak indir">
+                    <svg class="icon" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                    <span class="hide-xs">Programı İndir</span>
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <!-- Ana Uygulama Gövdesi -->
+    <div class="app-shell">
+
+        <!-- TUVAL (CANVAS) ALANI -->
+        <section class="canvas-stage">
+            <div class="canvas-toolbar">
+                <span id="activeModeLabel" class="mode-pill">Ortak Pencere Açısı</span>
+                <div class="toolbar-group">
+                    <button id="toggleGuidesBtn" class="btn btn-sm active-toggle">Kılavuz: Açık</button>
+                    <button id="centerAlignBtn" class="btn btn-sm">Merkeze Hizala</button>
+                    <button id="resetAngleBtn" class="btn btn-sm">Açı Sıfırla</button>
+                </div>
+            </div>
+
+            <div id="canvasWrapper" class="canvas-wrapper">
+                <canvas id="studioCanvas" width="928" height="428"></canvas>
+            </div>
+        </section>
+
+        <!-- KONTROL ÇEKMECESİ (Mobilde Altta, Tablet/PC'de Sağda) -->
+        <aside class="control-drawer">
+            <!-- Sekme Başlıkları -->
+            <nav class="drawer-tabs" role="tablist">
+                <button class="drawer-tab active" data-tab="photos">
+                    <svg class="icon" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>
+                    <span>Fotoğraflar</span>
+                </button>
+                <button class="drawer-tab" data-tab="layers">
+                    <svg class="icon" viewBox="0 0 24 24"><polygon points="12 2 2 7 12 12 22 7 12 2"></polygon><polyline points="2 17 12 22 22 17"></polyline><polyline points="2 12 12 17 22 12"></polyline></svg>
+                    <span>Katmanlar</span>
+                </button>
+                <button class="drawer-tab" data-tab="style">
+                    <svg class="icon" viewBox="0 0 24 24"><line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line><line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line><line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line><line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line><line x1="17" y1="16" x2="23" y2="16"></line></svg>
+                    <span>Pile &amp; Işık</span>
+                </button>
+                <button class="drawer-tab" data-tab="compare">
+                    <svg class="icon" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"></rect><line x1="12" y1="3" x2="12" y2="21"></line></svg>
+                    <span>Karşılaştır</span>
+                </button>
+            </nav>
+
+            <!-- Sekme İçerikleri -->
+            <div class="drawer-content">
+
+                <!-- 1. FOTOĞRAFLAR SEKMESİ -->
+                <div class="tab-pane active" id="pane-photos">
+                    <div class="grid-2">
+                        <label class="file-label" style="border-color:rgba(56,189,248,0.55);color:#7dd3fc;">
+                            <svg class="icon" viewBox="0 0 24 24"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path><circle cx="12" cy="13" r="4"></circle></svg>
+                            <span>Oda Yükle</span>
+                            <input id="roomFileInput" type="file" accept="image/*">
+                        </label>
+
+                        <label class="file-label" style="border-color:rgba(129,140,248,0.55);color:#c7d2fe;">
+                            <svg class="icon" viewBox="0 0 24 24"><path d="M12 2L2 7l10 5 10-5-10-5z"></path><path d="M2 17l10 5 10-5"></path><path d="M2 12l10 5 10-5"></path></svg>
+                            <span id="fabricUploadText">Sol Fon Kumaş</span>
+                            <input id="fabricFileInput" type="file" accept="image/*">
+                        </label>
+                    </div>
+
+                    <div class="grid-2">
+                        <button id="sampleRoomBtn" class="btn btn-sm">Örnek Açılı Oda</button>
+                        <button id="applyFabricBothBtn" class="btn btn-sm">Kumaşı Fonlara Uygula</button>
+                    </div>
+
+                    <div class="control-box">
+                        <div class="slider-header" style="margin-bottom:8px;">
+                            <span style="font-weight:600;color:var(--text-main);">Hazır Kumaş Kartelaları (Aktif Katmana)</span>
+                        </div>
+                        <div id="swatchGrid" class="grid-3"><button class="swatch-btn"><div class="swatch-color" style="background:#e6dfd3"></div><span>Keten Krem</span></button><button class="swatch-btn"><div class="swatch-color" style="background:#333b48"></div><span>Kadife Antrasit</span></button><button class="swatch-btn"><div class="swatch-color" style="background:#f8fafc"></div><span>Desenli Tül</span></button></div>
+                        <p class="sub-note">Yüklediğiniz yüksek çözünürlüklü (12MP–48MP) telefon fotoğrafları donmayı önlemek için otomatik optimize edilir.</p>
+                    </div>
+                </div>
+
+                <!-- 2. KATMANLAR SEKMESİ -->
+                <div class="tab-pane" id="pane-layers">
+                    <div class="control-box" style="border-color:rgba(56,189,248,0.35);">
+                        <label class="switch-row">
+                            <span>Ortak Pencere Açısını Kullan</span>
+                            <span class="switch">
+                                <input id="sharedAngleToggle" type="checkbox" checked="">
+                                <span class="slider-toggle"></span>
+                            </span>
+                        </label>
+                        <p class="sub-note">Açıkken 4 köşe tüm pencereyi tanımlar; Tül, Sol Fon ve Sağ Fon aynı açıyla oturur.</p>
+                    </div>
+
+                    <div class="layer-tabs" role="tablist">
+                        <button class="layer-tab active" data-layer="leftDrape">
+                            <span class="dot on" id="dot-leftDrape"></span>
+                            Sol Fon
+                        </button>
+                        <button class="layer-tab" data-layer="sheer">
+                            <span class="dot on" id="dot-sheer"></span>
+                            Tül
+                        </button>
+                        <button class="layer-tab" data-layer="rightDrape">
+                            <span class="dot on" id="dot-rightDrape"></span>
+                            Sağ Fon
+                        </button>
+                    </div>
+
+                    <div class="control-box">
+                        <label class="switch-row">
+                            <span id="layerEnableTitle">Sol Fon Görünür</span>
+                            <span class="switch">
+                                <input id="layerVisibleToggle" type="checkbox" checked="">
+                                <span class="slider-toggle"></span>
+                            </span>
+                        </label>
+
+                        <div id="drapeWidthGroup" class="slider-group" style="margin-top: 12px; display: flex;">
+                            <div class="slider-header">
+                                <span>Fon Genişliği (Pencere Oranı)</span>
+                                <span class="slider-val" id="valDrapeWidth">%28</span>
+                            </div>
+                            <input id="drapeWidthSlider" type="range" min="10" max="50" value="28">
+                        </div>
+
+                        <button id="copyAllSettingsBtn" class="btn btn-sm" style="width:100%;margin-top:12px;">
+                            Bu Katmanın Ayarlarını Tüm Fonlara Kopyala
+                        </button>
+                    </div>
+                </div>
+
+                <!-- 3. PİLE & IŞIK SEKMESİ -->
+                <div class="tab-pane" id="pane-style">
+                    <div class="control-box">
+                        <div class="slider-header" style="margin-bottom:6px;">
+                            <span id="styleLayerTitle" style="font-weight:700;color:var(--text-main);">Sol Fon — Pile Sıklığı</span>
+                            <span class="slider-val" id="valPleatLabel">Sık</span>
+                        </div>
+                        <div class="grid-4">
+                            <button class="preset-btn" data-pleat="1">Düz</button>
+                            <button class="preset-btn" data-pleat="5">Seyrek</button>
+                            <button class="preset-btn active" data-pleat="9">Sık</button>
+                            <button class="preset-btn" data-pleat="14">Ekstra</button>
+                        </div>
+                    </div>
+
+                    <div class="control-box" style="display:flex;flex-direction:column;gap:12px;">
+                        <div class="slider-group">
+                            <div class="slider-header">
+                                <span>Pile Gölge Derinliği</span>
+                                <span class="slider-val" id="valShadowDepth">%58</span>
+                            </div>
+                            <input id="shadowDepthSlider" type="range" min="0" max="100" value="58">
+                        </div>
+
+                        <div class="slider-group">
+                            <div class="slider-header">
+                                <span>Desen Ölçeği (Kumaş Zoom)</span>
+                                <span class="slider-val" id="valPatternScale">%100</span>
+                            </div>
+                            <input id="patternScaleSlider" type="range" min="30" max="300" value="100">
+                        </div>
+
+                        <div class="slider-group">
+                            <div class="slider-header">
+                                <span>Saydamlık / Opaklık</span>
+                                <span class="slider-val" id="valOpacity">%96</span>
+                            </div>
+                            <input id="opacitySlider" type="range" min="15" max="100" value="96">
+                        </div>
+
+                        <div class="slider-group">
+                            <div class="slider-header">
+                                <span>Işık / Parlaklık Uyumu</span>
+                                <span class="slider-val" id="valBrightness">%100</span>
+                            </div>
+                            <input id="brightnessSlider" type="range" min="50" max="150" value="100">
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 4. KARŞILAŞTIR & DIŞA AKTAR SEKMESİ -->
+                <div class="tab-pane" id="pane-compare">
+                    <div class="control-box">
+                        <label class="switch-row">
+                            <span>Önce / Sonra Karşılaştırma</span>
+                            <span class="switch">
+                                <input id="compareToggle" type="checkbox">
+                                <span class="slider-toggle"></span>
+                            </span>
+                        </label>
+                        <div id="compareSliderWrap" class="slider-group" style="margin-top:12px;opacity:0.45;pointer-events:none;">
+                            <div class="slider-header">
+                                <span>Orijinal Oda</span>
+                                <span class="slider-val" id="valCompare">%50</span>
+                                <span>Perdeli</span>
+                            </div>
+                            <input id="compareSlider" type="range" min="0" max="100" value="50">
+                        </div>
+                    </div>
+
+                    <div class="grid-2">
+                        <button id="exportJpgBtn" class="btn btn-primary">
+                            <svg class="icon" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                            <span>İndir (JPG)</span>
+                        </button>
+                        <button id="downloadHtmlBtn2" class="btn btn-emerald">
+                            <svg class="icon" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline></svg>
+                            <span>Programı İndir</span>
+                        </button>
+                    </div>
+                    <p class="sub-note">Üst bardaki <strong>Paylaş / Kaydet</strong> butonu destekleyen telefonlarda doğrudan WhatsApp, Fotoğraflar veya Galeri paylaşım penceresini açar.</p>
+                </div>
+
+            </div>
+        </aside>
+    </div>
+
+    <!-- Bildirim Kutusu -->
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+    <script>
+        /* =====================================================================
+           PERDE STÜDYOSU — EVRENSEL MOBİL + 4 NOKTALI PERSPEKTİF MOTORU
+           Saf JavaScript, 0 harici bağımlılık, 60fps requestAnimationFrame.
+           ===================================================================== */
+
+        // 1. Dahili Örnek Kumaşlar
+        const SWATCHES = [
+            { id: 'linen-cream', name: 'Keten Krem', color: '#e6dfd3', pattern: 'linen' },
+            { id: 'velvet-anthracite', name: 'Kadife Antrasit', color: '#333b48', pattern: 'velvet' },
+            { id: 'sheer-patterned', name: 'Desenli Tül', color: '#f8fafc', pattern: 'sheer' }
+        ];
+
+        // 2. Varsayılan Perspektif Köşeleri (0..1 normalize: TL, TR, BR, BL)
+        const DEFAULT_PERSPECTIVE_QUAD = [
+            { x: 0.18, y: 0.08 },
+            { x: 0.80, y: 0.16 },
+            { x: 0.80, y: 0.81 },
+            { x: 0.18, y: 0.88 }
+        ];
+
+        const CENTERED_RECT_QUAD = [
+            { x: 0.15, y: 0.10 },
+            { x: 0.85, y: 0.10 },
+            { x: 0.85, y: 0.88 },
+            { x: 0.15, y: 0.88 }
+        ];
+
+        function cloneQuad(q) {
+            return q.map(p => ({ x: p.x, y: p.y }));
+        }
+
+        // 3. Uygulama Durumu
+        const state = {
+            roomImg: null,
+            sharedAngle: true,
+            activeLayer: 'leftDrape',
+            showGuides: true,
+            compareMode: false,
+            compareRatio: 0.5,
+            sharedCorners: cloneQuad(DEFAULT_PERSPECTIVE_QUAD),
+            layers: {
+                sheer: {
+                    label: 'Tül',
+                    visible: true,
+                    color: '#f8fafc',
+                    fabricImg: null,
+                    pleatCount: 14,
+                    shadowDepth: 0.34,
+                    patternScale: 1.0,
+                    opacity: 0.62,
+                    brightness: 102,
+                    widthRatio: 1.0,
+                    isSheer: true,
+                    corners: cloneQuad(DEFAULT_PERSPECTIVE_QUAD)
+                },
+                leftDrape: {
+                    label: 'Sol Fon',
+                    visible: true,
+                    color: '#333b48',
+                    fabricImg: null,
+                    pleatCount: 9,
+                    shadowDepth: 0.58,
+                    patternScale: 1.0,
+                    opacity: 0.96,
+                    brightness: 100,
+                    widthRatio: 0.28,
+                    isSheer: false,
+                    corners: cloneQuad(DEFAULT_PERSPECTIVE_QUAD)
+                },
+                rightDrape: {
+                    label: 'Sağ Fon',
+                    visible: true,
+                    color: '#333b48',
+                    fabricImg: null,
+                    pleatCount: 9,
+                    shadowDepth: 0.58,
+                    patternScale: 1.0,
+                    opacity: 0.96,
+                    brightness: 100,
+                    widthRatio: 0.28,
+                    isSheer: false,
+                    corners: cloneQuad(DEFAULT_PERSPECTIVE_QUAD)
+                }
+            },
+            drag: {
+                active: false,
+                handleIndex: -1, // 0..3 veya 'compare'
+                pointerId: null
+            },
+            needsRender: false
+        };
+
+        const canvas = document.getElementById('studioCanvas');
+        const ctx = canvas.getContext('2d');
+        const wrapper = document.getElementById('canvasWrapper');
+        const toastEl = document.getElementById('toast');
+
+        let toastTimer = null;
+        function showToast(msg) {
+            toastEl.textContent = msg;
+            toastEl.classList.add('show');
+            clearTimeout(toastTimer);
+            toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2200);
+        }
+
+        // === YÜKSEK ÇÖZÜNÜRLÜKLÜ FOTOĞRAF OPTİMİZASYONU (Maks. 1600px) ===
+        function loadOptimizedImageFromFile(file, maxEdge, callback) {
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = (ev) => {
+                const img = new Image();
+                img.onload = () => {
+                    const natW = img.naturalWidth || img.width;
+                    const natH = img.naturalHeight || img.height;
+                    if (Math.max(natW, natH) <= maxEdge) {
+                        callback(img);
+                        return;
+                    }
+                    const ratio = maxEdge / Math.max(natW, natH);
+                    const off = document.createElement('canvas');
+                    off.width = Math.round(natW * ratio);
+                    off.height = Math.round(natH * ratio);
+                    const octx = off.getContext('2d');
+                    octx.drawImage(img, 0, 0, off.width, off.height);
+                    const optimized = new Image();
+                    optimized.onload = () => callback(optimized);
+                    optimized.src = off.toDataURL('image/jpeg', 0.9);
+                };
+                img.src = ev.target.result;
+            };
+            reader.readAsDataURL(file);
+        }
+
+        // === ÖRNEK AÇILI ODA GÖRSELİ (ÇEVRİMDIŞI PROSEDÜREL) ===
+        function createSampleRoom() {
+            const off = document.createElement('canvas');
+            off.width = 1280;
+            off.height = 800;
+            const c = off.getContext('2d');
+
+            // Tavan
+            c.fillStyle = '#e8e2d8';
+            c.beginPath();
+            c.moveTo(0, 0); c.lineTo(1280, 0); c.lineTo(1280, 148); c.lineTo(0, 38);
+            c.closePath();
+            c.fill();
+
+            // Duvar
+            const wall = c.createLinearGradient(0, 0, 1280, 0);
+            wall.addColorStop(0, '#dad2c6');
+            wall.addColorStop(1, '#b8ada0');
+            c.fillStyle = wall;
+            c.beginPath();
+            c.moveTo(0, 38); c.lineTo(1280, 148); c.lineTo(1280, 622); c.lineTo(0, 720);
+            c.closePath();
+            c.fill();
+
+            // Zemin
+            const floor = c.createLinearGradient(0, 620, 0, 800);
+            floor.addColorStop(0, '#8d6c50');
+            floor.addColorStop(1, '#58402c');
+            c.fillStyle = floor;
+            c.beginPath();
+            c.moveTo(0, 720); c.lineTo(1280, 622); c.lineTo(1280, 800); c.lineTo(0, 800);
+            c.closePath();
+            c.fill();
+
+            // Süpürgelik
+            c.strokeStyle = '#efeae2';
+            c.lineWidth = 14;
+            c.beginPath();
+            c.moveTo(0, 718); c.lineTo(1280, 620);
+            c.stroke();
+
+            // Açılı pencere camı
+            const wx1 = 260, wy1 = 92;
+            const wx2 = 985, wy2 = 152;
+            const wx3 = 985, wy3 = 562;
+            const wx4 = 260, wy4 = 612;
+
+            const sky = c.createLinearGradient(0, wy1, 0, wy4);
+            sky.addColorStop(0, '#72b8e2');
+            sky.addColorStop(0.65, '#daf0fc');
+            sky.addColorStop(1, '#cbd5e1');
+            c.fillStyle = sky;
+            c.beginPath();
+            c.moveTo(wx1, wy1); c.lineTo(wx2, wy2); c.lineTo(wx3, wy3); c.lineTo(wx4, wy4);
+            c.closePath();
+            c.fill();
+
+            // Doğrama
+            c.strokeStyle = '#f8fafc';
+            c.lineWidth = 16;
+            c.stroke();
+
+            // Orta kayıt
+            c.lineWidth = 10;
+            c.beginPath();
+            c.moveTo((wx1 + wx2) / 2, (wy1 + wy2) / 2);
+            c.lineTo((wx4 + wx3) / 2, (wy4 + wy3) / 2);
+            c.stroke();
+
+            // Vasistas
+            c.beginPath();
+            c.moveTo(wx1, wy1 + (wy4 - wy1) * 0.24);
+            c.lineTo(wx2, wy2 + (wy3 - wy2) * 0.24);
+            c.stroke();
+
+            // Korniş çizgisi
+            c.strokeStyle = '#cfc7bb';
+            c.lineWidth = 9;
+            c.beginPath();
+            c.moveTo(190, 56); c.lineTo(1055, 128);
+            c.stroke();
+
+            const img = new Image();
+            img.onload = () => {
+                state.roomImg = img;
+                scheduleRender();
+            };
+            img.src = off.toDataURL('image/jpeg', 0.9);
+        }
+
+        // === DAHİLİ KUMAŞ DESENİ ÜRETİCİ ===
+        function createSwatchImage(color, patternType, cb) {
+            const off = document.createElement('canvas');
+            off.width = 256;
+            off.height = 256;
+            const c = off.getContext('2d');
+            c.fillStyle = color;
+            c.fillRect(0, 0, 256, 256);
+
+            if (patternType === 'linen') {
+                for (let i = 0; i < 256; i += 4) {
+                    c.fillStyle = i % 8 === 0 ? 'rgba(255,255,255,0.09)' : 'rgba(0,0,0,0.07)';
+                    c.fillRect(0, i, 256, 1.5);
+                    c.fillRect(i, 0, 1.2, 256);
+                }
+            } else if (patternType === 'velvet') {
+                const vg = c.createLinearGradient(0, 0, 256, 256);
+                vg.addColorStop(0, 'rgba(255,255,255,0.08)');
+                vg.addColorStop(0.5, 'rgba(0,0,0,0.06)');
+                vg.addColorStop(1, 'rgba(255,255,255,0.05)');
+                c.fillStyle = vg;
+                c.fillRect(0, 0, 256, 256);
+                for (let i = 0; i < 256; i += 6) {
+                    c.fillStyle = 'rgba(0,0,0,0.04)';
+                    c.fillRect(0, i, 256, 2);
+                }
+            } else if (patternType === 'sheer') {
+                c.strokeStyle = 'rgba(148,163,184,0.28)';
+                c.lineWidth = 1;
+                for (let i = 0; i < 256; i += 8) {
+                    c.beginPath(); c.moveTo(i, 0); c.lineTo(i, 256); c.stroke();
+                    c.beginPath(); c.moveTo(0, i); c.lineTo(256, i); c.stroke();
+                }
+                c.strokeStyle = 'rgba(255,255,255,0.55)';
+                for (let y = 16; y < 256; y += 32) {
+                    for (let x = 16; x < 256; x += 32) {
+                        c.beginPath();
+                        c.arc(x, y, 5, 0, Math.PI * 2);
+                        c.stroke();
+                    }
+                }
+            }
+
+            const img = new Image();
+            img.onload = () => cb(img);
+            img.src = off.toDataURL('image/png');
+        }
+
+        // === BİLİNEER / 4 NOKTALI PERSPEKTİF MATEMATİĞİ ===
+        function bilerpQuad(quad, u, v) {
+            const p0 = quad[0], p1 = quad[1], p2 = quad[2], p3 = quad[3];
+            const topX = p0.x + (p1.x - p0.x) * u;
+            const topY = p0.y + (p1.y - p0.y) * u;
+            const botX = p3.x + (p2.x - p3.x) * u;
+            const botY = p3.y + (p2.y - p3.y) * u;
+            return {
+                x: topX + (botX - topX) * v,
+                y: topY + (botY - topY) * v
+            };
+        }
+
+        function sliceQuadHorizontally(quad, u0, u1) {
+            return [
+                bilerpQuad(quad, u0, 0),
+                bilerpQuad(quad, u1, 0),
+                bilerpQuad(quad, u1, 1),
+                bilerpQuad(quad, u0, 1)
+            ];
+        }
+
+        // === PERDE DOKUSU + PİLE GÖLGE OFFSCREEN ===
+        function buildCurtainOffscreen(cfg, width, height) {
+            const off = document.createElement('canvas');
+            off.width = Math.max(64, Math.round(width));
+            off.height = Math.max(64, Math.round(height));
+            const c = off.getContext('2d');
+
+            c.filter = `brightness(${cfg.brightness}%)`;
+            if (cfg.fabricImg) {
+                const nw = cfg.fabricImg.naturalWidth || cfg.fabricImg.width || 256;
+                const nh = cfg.fabricImg.naturalHeight || cfg.fabricImg.height || 256;
+                const scaleFactor = 0.45 * cfg.patternScale;
+                const pattern = c.createPattern(cfg.fabricImg, 'repeat');
+                if (pattern && typeof DOMMatrix !== 'undefined') {
+                    const m = new DOMMatrix();
+                    m.scaleSelf(scaleFactor * (256 / Math.max(128, nw)), scaleFactor * (256 / Math.max(128, nh)));
+                    pattern.setTransform(m);
+                    c.fillStyle = pattern;
+                } else {
+                    c.fillStyle = cfg.color;
+                }
+            } else {
+                c.fillStyle = cfg.color;
+            }
+            c.fillRect(0, 0, off.width, off.height);
+            c.filter = 'none';
+
+            // Pile ışık/gölge dalgaları
+            const pleats = Math.max(1, cfg.pleatCount);
+            const depth = cfg.shadowDepth;
+            if (pleats > 1 && depth > 0) {
+                const grad = c.createLinearGradient(0, 0, off.width, 0);
+                const samples = pleats * 8;
+                for (let i = 0; i <= samples; i++) {
+                    const t = i / samples;
+                    const wave = Math.sin(t * pleats * Math.PI * 2);
+                    if (wave < 0) {
+                        const a = (-wave) * depth * (cfg.isSheer ? 0.30 : 0.68);
+                        grad.addColorStop(t, `rgba(0,0,0,${a.toFixed(3)})`);
+                    } else {
+                        const a = wave * depth * (cfg.isSheer ? 0.25 : 0.22);
+                        grad.addColorStop(t, `rgba(255,255,255,${a.toFixed(3)})`);
+                    }
+                }
+                c.fillStyle = grad;
+                c.fillRect(0, 0, off.width, off.height);
+            }
+
+            // Üst korniş gölgesi
+            const topShadow = c.createLinearGradient(0, 0, 0, off.height * 0.14);
+            topShadow.addColorStop(0, 'rgba(0,0,0,0.42)');
+            topShadow.addColorStop(1, 'rgba(0,0,0,0)');
+            c.fillStyle = topShadow;
+            c.fillRect(0, 0, off.width, off.height * 0.14);
+
+            return off;
+        }
+
+        // === ÜÇGEN AFFINE DOKU ÇİZİMİ ===
+        function drawTexturedTriangle(targetCtx, img, sx0, sy0, sx1, sy1, sx2, sy2, dx0, dy0, dx1, dy1, dx2, dy2) {
+            targetCtx.save();
+            targetCtx.beginPath();
+            targetCtx.moveTo(dx0, dy0);
+            targetCtx.lineTo(dx1, dy1);
+            targetCtx.lineTo(dx2, dy2);
+            targetCtx.closePath();
+            targetCtx.clip();
+
+            const denom = sx0 * (sy2 - sy1) - sx1 * sy2 + sx2 * sy1 + (sx1 - sx2) * sy0;
+            if (Math.abs(denom) < 1e-6) {
+                targetCtx.restore();
+                return;
+            }
+            const m11 = -(sy0 * (dx2 - dx1) - sy1 * dx2 + sy2 * dx1 + (sy1 - sy2) * dx0) / denom;
+            const m12 = (sy1 * dy2 + sy0 * (dy1 - dy2) - sy2 * dy1 + (sy2 - sy1) * dy0) / denom;
+            const m21 = (sx0 * (dx2 - dx1) - sx1 * dx2 + sx2 * dx1 + (sx1 - sx2) * dx0) / denom;
+            const m22 = -(sx1 * dy2 + sx0 * (dy1 - dy2) - sx2 * dy1 + (sx2 - sx1) * dy0) / denom;
+            const dx = (sx0 * (sy2 * dx1 - sy1 * dx2) + sy0 * (sx1 * dx2 - sx2 * dx1) + (sx2 * sy1 - sx1 * sy2) * dx0) / denom;
+            const dy = (sx0 * (sy2 * dy1 - sy1 * dy2) + sy0 * (sx1 * dy2 - sx2 * dy1) + (sx2 * sy1 - sx1 * sy2) * dy0) / denom;
+
+            targetCtx.transform(m11, m12, m21, m22, dx, dy);
+            targetCtx.drawImage(img, 0, 0);
+            targetCtx.restore();
+        }
+
+        function drawPerspectiveMesh(targetCtx, srcCanvas, quadPx, opacity, cols = 20, rows = 12) {
+            const sw = srcCanvas.width;
+            const sh = srcCanvas.height;
+            targetCtx.save();
+            targetCtx.globalAlpha = opacity;
+
+            for (let r = 0; r < rows; r++) {
+                const v0 = r / rows;
+                const v1 = (r + 1) / rows;
+                const sy0 = v0 * sh;
+                const sy1 = v1 * sh;
+
+                for (let c = 0; c < cols; c++) {
+                    const u0 = c / cols;
+                    const u1 = (c + 1) / cols;
+                    const sx0 = u0 * sw;
+                    const sx1 = u1 * sw;
+
+                    const p00 = bilerpQuad(quadPx, u0, v0);
+                    const p10 = bilerpQuad(quadPx, u1, v0);
+                    const p11 = bilerpQuad(quadPx, u1, v1);
+                    const p01 = bilerpQuad(quadPx, u0, v1);
+
+                    drawTexturedTriangle(targetCtx, srcCanvas, sx0, sy0, sx1, sy0, sx1, sy1, p00.x, p00.y, p10.x, p10.y, p11.x, p11.y);
+                    drawTexturedTriangle(targetCtx, srcCanvas, sx0, sy0, sx1, sy1, sx0, sy1, p00.x, p00.y, p11.x, p11.y, p01.x, p01.y);
+                }
+            }
+            targetCtx.restore();
+        }
+
+        function getEditableCorners() {
+            return state.sharedAngle ? state.sharedCorners : state.layers[state.activeLayer].corners;
+        }
+
+        // === ANA RENDER ===
+        function renderToContext(targetCtx, width, height, forExport = false) {
+            targetCtx.clearRect(0, 0, width, height);
+            targetCtx.fillStyle = '#070b14';
+            targetCtx.fillRect(0, 0, width, height);
+
+            if (state.roomImg) {
+                const ir = state.roomImg.width / state.roomImg.height;
+                const cr = width / height;
+                let dw, dh, ox, oy;
+                if (ir > cr) {
+                    dw = width; dh = width / ir; ox = 0; oy = (height - dh) / 2;
+                } else {
+                    dh = height; dw = height * ir; oy = 0; ox = (width - dw) / 2;
+                }
+                targetCtx.drawImage(state.roomImg, ox, oy, dw, dh);
+            }
+
+            targetCtx.save();
+            if (state.compareMode && !forExport) {
+                const splitX = width * state.compareRatio;
+                targetCtx.beginPath();
+                targetCtx.rect(splitX, 0, width - splitX, height);
+                targetCtx.clip();
+            }
+
+            const meshCols = state.drag.active ? 16 : 22;
+            const meshRows = state.drag.active ? 10 : 12;
+
+            ['sheer', 'leftDrape', 'rightDrape'].forEach(key => {
+                const cfg = state.layers[key];
+                if (!cfg.visible) return;
+
+                let normQuad;
+                if (state.sharedAngle) {
+                    if (key === 'sheer') normQuad = state.sharedCorners;
+                    else if (key === 'leftDrape') normQuad = sliceQuadHorizontally(state.sharedCorners, 0, cfg.widthRatio);
+                    else normQuad = sliceQuadHorizontally(state.sharedCorners, 1 - cfg.widthRatio, 1);
+                } else {
+                    normQuad = cfg.corners;
+                }
+
+                const quadPx = normQuad.map(p => ({ x: p.x * width, y: p.y * height }));
+                const offW = Math.min(480, Math.max(160, width * (key === 'sheer' ? 0.55 : 0.32)));
+                const offH = Math.min(480, Math.max(160, height * 0.6));
+                const offCanvas = buildCurtainOffscreen(cfg, offW, offH);
+
+                drawPerspectiveMesh(targetCtx, offCanvas, quadPx, cfg.opacity, meshCols, meshRows);
+            });
+            targetCtx.restore();
+
+            // Önce / Sonra Çizgisi
+            if (state.compareMode && !forExport) {
+                const splitX = width * state.compareRatio;
+                targetCtx.save();
+                targetCtx.strokeStyle = '#38bdf8';
+                targetCtx.lineWidth = 3;
+                targetCtx.beginPath();
+                targetCtx.moveTo(splitX, 0);
+                targetCtx.lineTo(splitX, height);
+                targetCtx.stroke();
+
+                targetCtx.fillStyle = '#38bdf8';
+                targetCtx.beginPath();
+                targetCtx.arc(splitX, height / 2, 18, 0, Math.PI * 2);
+                targetCtx.fill();
+                targetCtx.fillStyle = '#082f49';
+                targetCtx.font = 'bold 13px sans-serif';
+                targetCtx.textAlign = 'center';
+                targetCtx.textBaseline = 'middle';
+                targetCtx.fillText('⇄', splitX, height / 2);
+                targetCtx.restore();
+            }
+
+            // 4 Noktalı Perspektif Tutamaçları
+            if (state.showGuides && !forExport && !state.compareMode) {
+                const corners = getEditableCorners().map(p => ({ x: p.x * width, y: p.y * height }));
+                const handleColors = ['#38bdf8', '#818cf8', '#10b981', '#f59e0b'];
+
+                targetCtx.save();
+                targetCtx.strokeStyle = 'rgba(56, 189, 248, 0.9)';
+                targetCtx.lineWidth = 2;
+                targetCtx.setLineDash([7, 5]);
+                targetCtx.beginPath();
+                targetCtx.moveTo(corners[0].x, corners[0].y);
+                targetCtx.lineTo(corners[1].x, corners[1].y);
+                targetCtx.lineTo(corners[2].x, corners[2].y);
+                targetCtx.lineTo(corners[3].x, corners[3].y);
+                targetCtx.closePath();
+                targetCtx.stroke();
+                targetCtx.setLineDash([]);
+
+                corners.forEach((pt, idx) => {
+                    const isDragged = state.drag.active && state.drag.handleIndex === idx;
+                    const color = handleColors[idx];
+
+                    // Dış dokunma halkası
+                    targetCtx.beginPath();
+                    targetCtx.arc(pt.x, pt.y, isDragged ? 24 : 18, 0, Math.PI * 2);
+                    targetCtx.fillStyle = isDragged ? 'rgba(56, 189, 248, 0.35)' : 'rgba(15, 23, 42, 0.55)';
+                    targetCtx.fill();
+                    targetCtx.lineWidth = 2.5;
+                    targetCtx.strokeStyle = color;
+                    targetCtx.stroke();
+
+                    // Numaralı merkez daire
+                    targetCtx.fillStyle = color;
+                    targetCtx.font = 'bold 12px sans-serif';
+                    targetCtx.textAlign = 'center';
+                    targetCtx.textBaseline = 'middle';
+                    targetCtx.fillText(String(idx + 1), pt.x, pt.y);
+
+                    // Sürüklerken parmağın üstünde net hedef göstergesi
+                    if (isDragged) {
+                        const gy = Math.max(24, pt.y - 42);
+                        targetCtx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+                        targetCtx.beginPath();
+                        targetCtx.arc(pt.x, gy, 15, 0, Math.PI * 2);
+                        targetCtx.fill();
+                        targetCtx.strokeStyle = color;
+                        targetCtx.lineWidth = 2;
+                        targetCtx.stroke();
+                        targetCtx.fillStyle = '#fff';
+                        targetCtx.font = 'bold 11px sans-serif';
+                        targetCtx.fillText(String(idx + 1), pt.x, gy);
+                    }
+                });
+                targetCtx.restore();
+            }
+        }
+
+        function scheduleRender() {
+            if (!state.needsRender) {
+                state.needsRender = true;
+                requestAnimationFrame(() => {
+                    state.needsRender = false;
+                    const rect = wrapper.getBoundingClientRect();
+                    renderToContext(ctx, rect.width, rect.height, false);
+                });
+            }
+        }
+
+        function resizeCanvas() {
+            const rect = wrapper.getBoundingClientRect();
+            const dpr = Math.min(window.devicePixelRatio || 1, 2);
+            canvas.width = Math.max(1, Math.floor(rect.width * dpr));
+            canvas.height = Math.max(1, Math.floor(rect.height * dpr));
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            scheduleRender();
+        }
+
+        // === POINTER EVENTS (EVRENSEL DOKUNMATİK & FARE, Min. 44px HIT RADIUS) ===
+        function getPointerNorm(e) {
+            const rect = canvas.getBoundingClientRect();
+            const px = e.clientX - rect.left;
+            const py = e.clientY - rect.top;
+            return {
+                x: Math.max(0, Math.min(1, px / rect.width)),
+                y: Math.max(0, Math.min(1, py / rect.height)),
+                px, py, w: rect.width, h: rect.height
+            };
+        }
+
+        canvas.addEventListener('pointerdown', (e) => {
+            const pos = getPointerNorm(e);
+
+            if (state.compareMode) {
+                state.drag.active = true;
+                state.drag.handleIndex = 'compare';
+                state.drag.pointerId = e.pointerId;
+                state.compareRatio = pos.x;
+                document.getElementById('compareSlider').value = Math.round(pos.x * 100);
+                document.getElementById('valCompare').textContent = `%${Math.round(pos.x * 100)}`;
+                canvas.setPointerCapture(e.pointerId);
+                scheduleRender();
+                return;
+            }
+
+            if (!state.showGuides) return;
+
+            const corners = getEditableCorners();
+            let closest = -1;
+            let bestDist = 44; // Tüm telefonlarda rahat dokunma yarıçapı (min 44px)
+
+            corners.forEach((pt, idx) => {
+                const d = Math.hypot(pt.x * pos.w - pos.px, pt.y * pos.h - pos.py);
+                if (d < bestDist) {
+                    bestDist = d;
+                    closest = idx;
+                }
+            });
+
+            if (closest !== -1) {
+                state.drag.active = true;
+                state.drag.handleIndex = closest;
+                state.drag.pointerId = e.pointerId;
+                canvas.setPointerCapture(e.pointerId);
+                scheduleRender();
+            }
+        });
+
+        canvas.addEventListener('pointermove', (e) => {
+            if (!state.drag.active || e.pointerId !== state.drag.pointerId) return;
+            const pos = getPointerNorm(e);
+
+            if (state.drag.handleIndex === 'compare') {
+                state.compareRatio = pos.x;
+                document.getElementById('compareSlider').value = Math.round(pos.x * 100);
+                document.getElementById('valCompare').textContent = `%${Math.round(pos.x * 100)}`;
+            } else {
+                const corners = getEditableCorners();
+                corners[state.drag.handleIndex].x = pos.x;
+                corners[state.drag.handleIndex].y = pos.y;
+            }
+            scheduleRender();
+        });
+
+        function finishPointer(e) {
+            if (state.drag.active) {
+                state.drag.active = false;
+                state.drag.handleIndex = -1;
+                try { canvas.releasePointerCapture(e.pointerId); } catch (_) {}
+                scheduleRender();
+            }
+        }
+        canvas.addEventListener('pointerup', finishPointer);
+        canvas.addEventListener('pointercancel', finishPointer);
+
+        // === ARAYÜZ & SEKME YÖNETİMİ ===
+        document.querySelectorAll('.drawer-tab').forEach(tab => {
+            tab.addEventListener('click', () => {
+                document.querySelectorAll('.drawer-tab').forEach(t => t.classList.remove('active'));
+                document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
+                tab.classList.add('active');
+                document.getElementById(`pane-${tab.dataset.tab}`).classList.add('active');
+            });
+        });
+
+        function syncUI() {
+            const cfg = state.layers[state.activeLayer];
+            document.getElementById('layerEnableTitle').textContent = `${cfg.label} Görünür`;
+            document.getElementById('styleLayerTitle').textContent = `${cfg.label} — Pile Sıklığı`;
+            document.getElementById('fabricUploadText').textContent = `${cfg.label} Kumaş`;
+            document.getElementById('layerVisibleToggle').checked = cfg.visible;
+
+            document.getElementById('drapeWidthGroup').style.display = (state.sharedAngle && !cfg.isSheer) ? 'flex' : 'none';
+            document.getElementById('drapeWidthSlider').value = Math.round(cfg.widthRatio * 100);
+            document.getElementById('valDrapeWidth').textContent = `%${Math.round(cfg.widthRatio * 100)}`;
+
+            document.getElementById('shadowDepthSlider').value = Math.round(cfg.shadowDepth * 100);
+            document.getElementById('valShadowDepth').textContent = `%${Math.round(cfg.shadowDepth * 100)}`;
+            document.getElementById('patternScaleSlider').value = Math.round(cfg.patternScale * 100);
+            document.getElementById('valPatternScale').textContent = `%${Math.round(cfg.patternScale * 100)}`;
+            document.getElementById('opacitySlider').value = Math.round(cfg.opacity * 100);
+            document.getElementById('valOpacity').textContent = `%${Math.round(cfg.opacity * 100)}`;
+            document.getElementById('brightnessSlider').value = cfg.brightness;
+            document.getElementById('valBrightness').textContent = `%${cfg.brightness}`;
+
+            const pNames = { 1: 'Düz', 5: 'Seyrek', 9: 'Sık', 14: 'Ekstra Sık' };
+            document.getElementById('valPleatLabel').textContent = pNames[cfg.pleatCount] || `${cfg.pleatCount}`;
+            document.querySelectorAll('.preset-btn').forEach(b => {
+                b.classList.toggle('active', Number(b.dataset.pleat) === cfg.pleatCount);
+            });
+
+            document.getElementById('activeModeLabel').textContent = state.sharedAngle
+                ? 'Ortak Pencere Açısı'
+                : `${cfg.label} Bağımsız Açı`;
+
+            ['sheer', 'leftDrape', 'rightDrape'].forEach(k => {
+                document.getElementById(`dot-${k}`).classList.toggle('on', state.layers[k].visible);
+            });
+        }
+
+        // Kartelaları oluştur
+        const swatchGrid = document.getElementById('swatchGrid');
+        SWATCHES.forEach(sw => {
+            const btn = document.createElement('button');
+            btn.className = 'swatch-btn';
+            btn.innerHTML = `<div class="swatch-color" style="background:${sw.color}"></div><span>${sw.name}</span>`;
+            btn.addEventListener('click', () => {
+                const cfg = state.layers[state.activeLayer];
+                cfg.color = sw.color;
+                createSwatchImage(sw.color, sw.pattern, (img) => {
+                    cfg.fabricImg = img;
+                    scheduleRender();
+                    showToast(`${sw.name} → ${cfg.label}`);
+                });
+            });
+            swatchGrid.appendChild(btn);
+        });
+
+        // Katman değiştir
+        document.querySelectorAll('.layer-tab').forEach(tab => {
+            tab.addEventListener('click', () => {
+                document.querySelectorAll('.layer-tab').forEach(t => t.classList.remove('active'));
+                tab.classList.add('active');
+                state.activeLayer = tab.dataset.layer;
+                syncUI();
+                scheduleRender();
+            });
+        });
+
+        document.getElementById('sharedAngleToggle').addEventListener('change', (e) => {
+            state.sharedAngle = e.target.checked;
+            if (!state.sharedAngle) {
+                state.layers.sheer.corners = cloneQuad(state.sharedCorners);
+                state.layers.leftDrape.corners = sliceQuadHorizontally(state.sharedCorners, 0, state.layers.leftDrape.widthRatio);
+                state.layers.rightDrape.corners = sliceQuadHorizontally(state.sharedCorners, 1 - state.layers.rightDrape.widthRatio, 1);
+            }
+            syncUI();
+            scheduleRender();
+        });
+
+        document.getElementById('layerVisibleToggle').addEventListener('change', (e) => {
+            state.layers[state.activeLayer].visible = e.target.checked;
+            syncUI();
+            scheduleRender();
+        });
+
+        document.getElementById('drapeWidthSlider').addEventListener('input', (e) => {
+            const r = Number(e.target.value) / 100;
+            state.layers.leftDrape.widthRatio = r;
+            state.layers.rightDrape.widthRatio = r;
+            document.getElementById('valDrapeWidth').textContent = `%${e.target.value}`;
+            scheduleRender();
+        });
+
+        document.querySelectorAll('.preset-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                state.layers[state.activeLayer].pleatCount = Number(btn.dataset.pleat);
+                syncUI();
+                scheduleRender();
+            });
+        });
+
+        document.getElementById('shadowDepthSlider').addEventListener('input', (e) => {
+            state.layers[state.activeLayer].shadowDepth = Number(e.target.value) / 100;
+            document.getElementById('valShadowDepth').textContent = `%${e.target.value}`;
+            scheduleRender();
+        });
+        document.getElementById('patternScaleSlider').addEventListener('input', (e) => {
+            state.layers[state.activeLayer].patternScale = Number(e.target.value) / 100;
+            document.getElementById('valPatternScale').textContent = `%${e.target.value}`;
+            scheduleRender();
+        });
+        document.getElementById('opacitySlider').addEventListener('input', (e) => {
+            state.layers[state.activeLayer].opacity = Number(e.target.value) / 100;
+            document.getElementById('valOpacity').textContent = `%${e.target.value}`;
+            scheduleRender();
+        });
+        document.getElementById('brightnessSlider').addEventListener('input', (e) => {
+            state.layers[state.activeLayer].brightness = Number(e.target.value);
+            document.getElementById('valBrightness').textContent = `%${e.target.value}`;
+            scheduleRender();
+        });
+
+        document.getElementById('copyAllSettingsBtn').addEventListener('click', () => {
+            const src = state.layers[state.activeLayer];
+            ['leftDrape', 'rightDrape'].forEach(k => {
+                state.layers[k].pleatCount = src.pleatCount;
+                state.layers[k].shadowDepth = src.shadowDepth;
+                state.layers[k].patternScale = src.patternScale;
+                state.layers[k].brightness = src.brightness;
+                if (!src.isSheer) {
+                    state.layers[k].fabricImg = src.fabricImg;
+                    state.layers[k].color = src.color;
+                    state.layers[k].opacity = src.opacity;
+                }
+            });
+            scheduleRender();
+            showToast('Ayarlar Sol ve Sağ Fona kopyalandı');
+        });
+
+        // Fotoğraf Yükleme (Otomatik max 1600px optimize)
+        document.getElementById('roomFileInput').addEventListener('change', (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+            loadOptimizedImageFromFile(file, 1600, (img) => {
+                state.roomImg = img;
+                scheduleRender();
+                showToast('Oda fotoğrafı yüklendi ve optimize edildi');
+            });
+        });
+
+        document.getElementById('fabricFileInput').addEventListener('change', (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+            loadOptimizedImageFromFile(file, 1024, (img) => {
+                const cfg = state.layers[state.activeLayer];
+                cfg.fabricImg = img;
+                scheduleRender();
+                showToast(`Kumaş ${cfg.label} katmanına eklendi`);
+            });
+        });
+
+        document.getElementById('sampleRoomBtn').addEventListener('click', () => {
+            createSampleRoom();
+            state.sharedCorners = cloneQuad(DEFAULT_PERSPECTIVE_QUAD);
+            scheduleRender();
+            showToast('Örnek açılı oda yüklendi');
+        });
+
+        document.getElementById('applyFabricBothBtn').addEventListener('click', () => {
+            const src = state.layers[state.activeLayer];
+            if (!src.fabricImg) {
+                showToast('Önce bir kumaş seçin veya yükleyin');
+                return;
+            }
+            state.layers.leftDrape.fabricImg = src.fabricImg;
+            state.layers.rightDrape.fabricImg = src.fabricImg;
+            state.layers.leftDrape.color = src.color;
+            state.layers.rightDrape.color = src.color;
+            scheduleRender();
+            showToast('Kumaş her iki fona uygulandı');
+        });
+
+        // Kılavuz / Merkeze Hizala / Açı Sıfırla
+        document.getElementById('toggleGuidesBtn').addEventListener('click', (e) => {
+            state.showGuides = !state.showGuides;
+            e.target.textContent = state.showGuides ? 'Kılavuz: Açık' : 'Kılavuz: Gizli';
+            e.target.classList.toggle('active-toggle', state.showGuides);
+            scheduleRender();
+        });
+
+        document.getElementById('centerAlignBtn').addEventListener('click', () => {
+            const target = cloneQuad(CENTERED_RECT_QUAD);
+            if (state.sharedAngle) {
+                state.sharedCorners = target;
+            } else {
+                state.layers[state.activeLayer].corners = target;
+            }
+            scheduleRender();
+            showToast('Merkeze hizalandı');
+        });
+
+        document.getElementById('resetAngleBtn').addEventListener('click', () => {
+            state.sharedCorners = cloneQuad(DEFAULT_PERSPECTIVE_QUAD);
+            state.layers.sheer.corners = cloneQuad(DEFAULT_PERSPECTIVE_QUAD);
+            state.layers.leftDrape.corners = sliceQuadHorizontally(DEFAULT_PERSPECTIVE_QUAD, 0, state.layers.leftDrape.widthRatio);
+            state.layers.rightDrape.corners = sliceQuadHorizontally(DEFAULT_PERSPECTIVE_QUAD, 1 - state.layers.rightDrape.widthRatio, 1);
+            scheduleRender();
+            showToast('Açı sıfırlandı');
+        });
+
+        // Karşılaştırma
+        const compareSliderWrap = document.getElementById('compareSliderWrap');
+        document.getElementById('compareToggle').addEventListener('change', (e) => {
+            state.compareMode = e.target.checked;
+            compareSliderWrap.style.opacity = state.compareMode ? '1' : '0.45';
+            compareSliderWrap.style.pointerEvents = state.compareMode ? 'auto' : 'none';
+            scheduleRender();
+        });
+        document.getElementById('compareSlider').addEventListener('input', (e) => {
+            state.compareRatio = Number(e.target.value) / 100;
+            document.getElementById('valCompare').textContent = `%${e.target.value}`;
+            scheduleRender();
+        });
+
+        // === DIŞA AKTARMA: TEMİZ JPG & WEB SHARE API ===
+        function renderExportBlob(callback) {
+            const expCanvas = document.createElement('canvas');
+            const rect = wrapper.getBoundingClientRect();
+            const outW = state.roomImg ? Math.min(1600, Math.max(1080, state.roomImg.naturalWidth || 1280)) : 1280;
+            const outH = Math.round(outW * (rect.height / Math.max(1, rect.width)));
+            expCanvas.width = outW;
+            expCanvas.height = outH;
+            const ectx = expCanvas.getContext('2d');
+            renderToContext(ectx, outW, outH, true);
+            expCanvas.toBlob((blob) => callback(blob, expCanvas), 'image/jpeg', 0.92);
+        }
+
+        function triggerJpgDownload(canvasEl) {
+            const link = document.createElement('a');
+            link.download = `perde-studyo-${Date.now()}.jpg`;
+            link.href = canvasEl.toDataURL('image/jpeg', 0.92);
+            link.click();
+            showToast('JPG görsel indirildi!');
+        }
+
+        document.getElementById('exportJpgBtn').addEventListener('click', () => {
+            renderExportBlob((_, expCanvas) => triggerJpgDownload(expCanvas));
+        });
+
+        document.getElementById('shareExportBtn').addEventListener('click', () => {
+            renderExportBlob(async (blob, expCanvas) => {
+                if (!blob) {
+                    triggerJpgDownload(expCanvas);
+                    return;
+                }
+                const file = new File([blob], `perde-studyo-${Date.now()}.jpg`, { type: 'image/jpeg' });
+                if (navigator.canShare && navigator.canShare({ files: [file] }) && navigator.share) {
+                    try {
+                        await navigator.share({
+                            title: 'Perde Stüdyosu Tasarımı',
+                            files: [file]
+                        });
+                        showToast('Paylaşım tamamlandı');
+                        return;
+                    } catch (err) {
+                        if (err && err.name === 'AbortError') return;
+                    }
+                }
+                triggerJpgDownload(expCanvas);
+            });
+        });
+
+        // === PROGRAMI TEK DOSYA (.html) OLARAK İNDİR ===
+        function downloadAppHtml() {
+            const html = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;
+            const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = 'perde-studyo.html';
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            showToast('perde-studyo.html indirildi!');
+        }
+        document.getElementById('downloadHtmlBtn').addEventListener('click', downloadAppHtml);
+        document.getElementById('downloadHtmlBtn2').addEventListener('click', downloadAppHtml);
+
+        // Başlangıç
+        window.addEventListener('resize', resizeCanvas);
+        window.addEventListener('load', () => {
+            resizeCanvas();
+            createSampleRoom();
+            createSwatchImage('#333b48', 'velvet', (img) => {
+                state.layers.leftDrape.fabricImg = img;
+                state.layers.rightDrape.fabricImg = img;
+                scheduleRender();
+            });
+            createSwatchImage('#f8fafc', 'sheer', (img) => {
+                state.layers.sheer.fabricImg = img;
+                scheduleRender();
+            });
+            syncUI();
+        });
+    </script>
+
+</body></html>
